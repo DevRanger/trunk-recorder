@@ -30,6 +30,7 @@ void p25_recorder_decode::stop() {
 
 void p25_recorder_decode::start(Call *call) {
   levels->set_k(call->get_system()->get_digital_levels());
+  op25_frame_assembler->set_blip25_enabled(call->get_system()->get_p25_vocoder_backend() == "blip25");
 
   if(call->get_phase2_tdma()){
     wav_sink->start_recording(call, call->get_tdma_slot());

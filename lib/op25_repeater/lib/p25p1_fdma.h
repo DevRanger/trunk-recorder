@@ -38,6 +38,7 @@
 #include <boost/log/trivial.hpp>
 #include "../include/op25_repeater/rx_status.h"
 #include "imbe_vocoder/imbe_vocoder.h" // for the original full rate vocoder
+#include "blip25_decoder.h"
 
 namespace gr {
     namespace op25_repeater {
@@ -82,6 +83,7 @@ namespace gr {
                 int  d_msgq_id;
                 bool d_do_audio_output;
                 bool d_soft_vocoder;
+                blip25_decoder d_blip25{1};
                 int d_nac;
                 gr::msg_queue::sptr d_msg_queue;
                 std::deque<int16_t> &output_queue;
@@ -125,6 +127,7 @@ namespace gr {
 
             public:
                 void set_voice_codec_callback(voice_codec_cb_t cb, void *user_data) { voice_codec_cb_ = cb; voice_codec_cb_data_ = user_data; }
+                void set_blip25_enabled(bool enabled);
                 void set_debug(int debug);
                 void set_nac(int nac);
                 void reset_timer();

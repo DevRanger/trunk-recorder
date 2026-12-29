@@ -237,6 +237,7 @@ During the status display, each source will report the running average as well a
 | channels                 |    ✓     |                            | array of numbers;<br />[166725000, 166925000, 167075000, 166850000]                                                    | *For conventional systems*  The channel frequencies, in Hz, used for the system. The channels get assigned a virtual talkgroup number based upon their position in the array. Squelch levels need to be specified for the Source(s) being used. |
 | channelFile              |    ✓     |                            | string                                                                                                                 | *For conventional systems* The filename for a CSV file that provides information about the conventional channels. The format for the file is described below. Squelch levels need to be specified for the Source(s) being used. *Use channels or channelFile, not both*. |
 | modulation               |          | "qpsk"                     | **"qpsk"** or  **"fsk4"**                                                                                              | The type of digital modulation that the system uses. You do not need to specify this with **conventionalDMR** systems.          |
+| p25VocoderBackend        |          | op25                       | **op25** / **blip25**                                                                                                  | *For `p25` and `conventionalP25` systems.* Select the speech decoder for both P25 phases. `blip25` requires an optional build. See [P25 vocoder backend](#p25-vocoder-backend). |
 | qpskGainMu               |          | 0.025                      | number greater than 0 and no greater than 1                                                                             | *For P25 systems using QPSK.* Advanced override for the Gardner timing-loop gain used by the control-channel decoder and the voice recorders. Lower values narrow the timing loop and may improve steady-state tracking in some simulcast environments, but can slow acquisition. Most systems should use the default. |
 | qpskCostasLoopBw         |          | 0.008                      | number greater than 0 and no greater than 1                                                                             | *For P25 systems using QPSK.* Advanced override for the Costas carrier-loop bandwidth used by the control-channel decoder and the voice recorders. Lower values narrow the carrier loop and may improve steady-state tracking in some simulcast environments, but can slow acquisition. Most systems should use the default. |
 | squelch                  |          | -160                       | number                                                                                                                 | Squelch in DB, this needs to be set for all conventional systems. The squelch setting is also used for analog talkgroups in a SmartNet system. I generally use -60 for my rtl-sdr. The closer the squelch is to 0, the stronger the signal has to be to unmute it. |
@@ -283,6 +284,29 @@ During the status display, each source will report the running average as well a
 #### A note on MOTOTRBO RAS (Restricted Access to System)
 
 MOTOTRBO RAS is a proprietary feature that scrambles the CSBK CRC checksum on a trunked DMR control channel. Trunk Recorder's bundled OP25 decoder does **not** validate CSBK CRCs — see `_CRC_CHECK_ 0` in `lib/op25_repeater/lib/dmr_slot.cc` — and RAS only affects the CRC field, not the data. The opcode, FID, source/destination addresses, and channel-grant fields all extract correctly from a RAS-protected control channel without any configuration. There is no `ras` config key, and you do not need one to monitor a RAS-protected MOTOTRBO Capacity Plus / Capacity Max / Connect Plus site.
+
+### P25 vocoder backend
+
+`p25VocoderBackend` defaults to `op25`, preserving the existing decoder and
+`softVocoder` selection. A build with Blip25 support can instead use:
+
+```json
+{ "p25VocoderBackend": "blip25" }
+```
+
+Blip25 decodes both Phase 1 IMBE and Phase 2 AMBE into the existing PCM path;
+recordings and PCM plugins require no changes. `softVocoder` does not affect
+Blip25. Blip25 state belongs to each recorder and is reset on a new call
+assignment. Raw voice callbacks are retained with either backend.
+
+Blip25 is an optional build dependency. Configure with `-DENABLE_BLIP25=ON`
+and `-DBLIP25_SOURCE_DIR=/path/to/blip25-vocoder`; Rust/Cargo 1.85 or newer must
+be available on the build machine. The local Blip25 1.0.0 checkout must include
+the `Vocoder::decode_info_into` reusable-buffer API used by this adapter. An
+unmodified 1.0.0 release does not yet have that API. The adapter is linked into
+the OP25 library; Rust is not needed on the machine running the binaries.
+The default build (`ENABLE_BLIP25=OFF`) needs no Rust toolchain. Selecting
+`blip25` in that build is a configuration error, rather than a silent fallback.
 
 ***
 
