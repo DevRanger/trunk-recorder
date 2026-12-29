@@ -45,9 +45,10 @@ class p25p2_tdma
 {
 public:
 	p25p2_tdma(const op25_audio& udp, log_ts& logger, int slotid, int debug, bool do_msgq, gr::msg_queue::sptr queue, std::deque<int16_t> &qptr, bool do_audio_output, bool soft_vocoder, int msgq_id = 0) ;	// constructor
-	int handle_packet(uint8_t dibits[], const uint64_t fs) ;
+	int handle_packet(uint8_t dibits[], const uint64_t fs, bool skip_sync_check = true);
 	void set_slotid(int slotid);
 	void call_end();
+	void clear();
 	void crypt_reset();
 	void crypt_key(uint16_t keyid, uint8_t algid, const std::vector<uint8_t> &key);
 	uint8_t* tdma_xormask;
@@ -56,13 +57,14 @@ public:
 	~p25p2_tdma();	// destructor
 	void set_xormask(const char*p);
 	inline void set_nac(int nac) { d_nac = nac; }
-	inline void set_debug(int debug) { d_debug = debug; }
+	inline void set_debug(int debug) { d_debug = debug; crypt_algs.set_debug(debug); }
 	bool rx_sym(uint8_t sym);
 	int handle_frame(void) ;
   	std::pair<bool,long> get_call_terminated();
 	void reset_call_terminated();
 	long get_ptt_src_id();
 	long get_ptt_grp_id();
+	long get_encrypted_voice();
 private:
 	p25p2_sync sync;
 	p25p2_duid duid;
@@ -91,6 +93,7 @@ private:
 	std::pair<bool,long> terminate_call;
 	long src_id;
 	long grp_id;
+	long encrypted_voice; // (algid << 16) | keyid of voice muted for lack of a key since the last get_encrypted_voice(), or -1
 	long cached_src_id;
 	long cached_grp_id;
 	uint64_t cached_id_timestamp;

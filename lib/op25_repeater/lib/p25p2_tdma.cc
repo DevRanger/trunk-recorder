@@ -128,6 +128,7 @@ p25p2_tdma::p25p2_tdma(const op25_audio& udp, log_ts& logger, int slotid, int de
     crypt_algs(logger, debug, msgq_id),
     src_id(-1),
     grp_id(-1),
+    encrypted_voice(-1),
     cached_src_id(-1),
     cached_grp_id(-1),
     cached_id_timestamp(0),
@@ -150,13 +151,7 @@ void p25p2_tdma::set_blip25_enabled(bool enabled)
 {
 	// Reset OP25's prediction and tone history when a shared recorder returns to it.
 	if (d_blip25.enabled() && !enabled) {
-		vocoder.clear();
-		software_decoder.reset();
-		mbe_initMbeParms(&cur_mp, &prev_mp, &enh_mp);
-		mbe_initToneParms(&tone_mp);
-		mbe_initErrParms(&errs_mp);
-		mbe_err_cnt = 0;
-		tone_frame = false;
+		clear();
 	}
 	d_blip25.select(enabled);
 }
@@ -176,6 +171,21 @@ void p25p2_tdma::call_end() {
 	cached_src_id = -1;
 	cached_grp_id = -1;
 	cached_id_timestamp = 0;
+}
+
+// Reset voice decoding state between calls: the running error rate, the
+// frame-repeat counter, the previous-frame parameters and both vocoders.
+// Without this a call that ended on a bad signal leaves the error rate high,
+// so the next call on this slot starts muted and cross-fades from the
+// previous call's last sound.
+void p25p2_tdma::clear() {
+	mbe_initMbeParms (&cur_mp, &prev_mp, &enh_mp);
+	mbe_initToneParms (&tone_mp);
+	mbe_initErrParms (&errs_mp);
+	mbe_err_cnt = 0;
+	tone_frame = false;
+	software_decoder.clear();
+	vocoder.clear();
 }
 
 void p25p2_tdma::crypt_reset() {
@@ -204,6 +214,13 @@ long p25p2_tdma::get_ptt_grp_id() {
 	long addr = grp_id;
     grp_id = -1;
 	return addr;
+}
+
+// Reports voice that was muted for lack of a key since the last call, as (algid << 16) | keyid, or -1.
+long p25p2_tdma::get_encrypted_voice() {
+	long ess = encrypted_voice;
+	encrypted_voice = -1;
+	return ess;
 }
 
 p25p2_tdma::~p25p2_tdma()	// destructor
@@ -417,6 +434,7 @@ void p25p2_tdma::decode_mac_msg(const uint8_t byte_buf[], const unsigned int len
 	colorcd = nac;
 	for (msg_ptr = 1; msg_ptr < len; )
 	{
+		msg_len = 0;
 		len_remaining = len - msg_ptr;
         b1b2 = byte_buf[msg_ptr] >> 6;
         mco  = byte_buf[msg_ptr] & 0x3f;
@@ -494,16 +512,17 @@ void p25p2_tdma::decode_mac_msg(const uint8_t byte_buf[], const unsigned int len
 				}
 				break;
 			default:
-				if (b1b2 == 0x2) {				// Manufacturer-specific ops have len field
+				if (b1b2 == 0x2) {				// Manufacturer-specific ops are supposed to have a length parameter
 					mfid = byte_buf[msg_ptr+1];
 					msg_len = byte_buf[msg_ptr+2] & 0x3f;
-				} else {
-					msg_len = mac_msg_len[op];	// Lookup table for everything else
+				}								// but it's not always set, so continue into lookup table if necessary
+				if (msg_len == 0) {
+					msg_len = mac_msg_len[op];	// lookup table is the last best hope to figure out the message length
 				}
 		}
 
 		if (d_debug >= 10) {
-			fprintf(stderr, "mco=%01x/%02x(0x%02x), len=%d", b1b2, mco, op, msg_len);
+			fprintf(stderr, "mco=%01x/%02x(0x%02x), mfid=%x, len=%d", b1b2, mco, op, mfid, msg_len);
 		}
 
 		// Check for Motorola Talker Alias messages (Phase 2 TDMA)
@@ -658,15 +677,16 @@ int p25p2_tdma::handle_acch_frame(const uint8_t dibits[], bool fast, bool is_lcc
 		}
 	}
 
-	// Reed-Solomon
+	// Reed-Solomon (TIA-102.BBAC-A 5.6, Table 16): shortened hexbits are known zeros,
+	// only the punctured parity hexbits are erasures
 	if (fast) {
-		j = 9;
+		j = 9;  // RS(45,26,20): S=9, U=9
 		len = 270;
-		Erasures = {0,1,2,3,4,5,6,7,8,54,55,56,57,58,59,60,61,62};
+		Erasures = {54,55,56,57,58,59,60,61,62};
 	} else {
-		j = 5;
+		j = 5;  // RS(52,30,23): S=5, U=6
 		len = 312;
-		Erasures = {0,1,2,3,4,57,58,59,60,61,62};
+		Erasures = {57,58,59,60,61,62};
 	}
 
 	for (i = 0; i < len; i += 6) { // convert bits to hexbits
@@ -688,7 +708,10 @@ int p25p2_tdma::handle_acch_frame(const uint8_t dibits[], bool fast, bool is_lcc
 		j = 5;
 		len = (is_lcch) ? 180 : 168;
 	}
-	for (i = 0; i < len; i += 6) { // convert hexbits back to bits
+	// convert hexbits back to bits, including the CRC-12 that follows the
+	// FACCH/SACCH payload so it is checked on the corrected bits
+	unsigned int nbits = (is_lcch) ? len : len + 12;
+	for (i = 0; i < nbits; i += 6) {
 		bits[i]   = (HB[j] & 0x20) >> 5;
 		bits[i+1] = (HB[j] & 0x10) >> 4;
 		bits[i+2] = (HB[j] & 0x08) >> 3;
@@ -765,6 +788,7 @@ void p25p2_tdma::handle_voice_frame(const uint8_t dibits[], int slot, int voice_
 		// For encrypted voice without a valid key, push silent audio frames
         // If monitoring for metadata, this will allow tags to pass and preserve call flow
 		memset(samples_buf, 0, sizeof(samples_buf));
+		encrypted_voice = ((long)ess_algid << 16) | ess_keyid;
 		}
 	}
 
@@ -825,6 +849,14 @@ void p25p2_tdma::handle_voice_frame(const uint8_t dibits[], int slot, int voice_
 			} else {
 				vocoder.decode_tap(samples_buf, cur_mp.L, cur_mp.w0, &cur_mp.Vl[1], &cur_mp.Ml[1]);
 			}
+		} else if (!tone_frame) {
+			// Muted: fade the previous frame out through the synthesizer
+			// rather than cutting to silence, so the next frame fades in
+			// from a clean state.
+			if (d_soft_vocoder)
+				software_decoder.decode_tap_mute(samples_buf);
+			else
+				vocoder.imbe_mute(samples_buf);
 		}
 	}
 
@@ -851,20 +883,21 @@ int p25p2_tdma::handle_frame(void)
 	int rc;
 	for (size_t i=0; i<sizeof(dibits); i++)
 		dibits[i] = p2framer.d_frame_body[i*2+1] + (p2framer.d_frame_body[i*2] << 1);
-	rc = handle_packet(dibits, p2framer.get_fs());
+	rc = handle_packet(dibits, p2framer.get_fs(), false);
 	return rc;
 }
 
 /* returns true if in sync and slot matches current active slot d_slotid */
-int p25p2_tdma::handle_packet(uint8_t dibits[], const uint64_t fs) 
+int p25p2_tdma::handle_packet(uint8_t dibits[], const uint64_t fs, bool skip_sync_check) 
 {
 	// descramble and process the frame
 	int rc = -1;
 	static const int which_slot[] = {0,1,0,1,0,1,0,1,0,1,1,0};
 	packets++;
 	sync.check_confidence(dibits);
-	if (!sync.in_sync())
-		return -1;
+	if (!skip_sync_check && !sync.in_sync()) { // this check only required while running legacy p25_frame_assembler
+		return -1;                              // rx_sync has already found the frame sync; the first frame is always "out of sync" here
+	}
 	const uint8_t* burstp = &dibits[10];
 	uint8_t xored_burst[BURST_SIZE - 10];
 	burst_type = duid.duid_lookup(duid.extract_duid(burstp));
@@ -977,6 +1010,14 @@ void p25p2_tdma::handle_4V2V_ess(const uint8_t dibits[])
 				next_mi[i++] = (uint8_t) ((ESS_B[j+5] & 0x0f) << 4) + (ESS_B[j+6] >> 2);
 				next_mi[i++] = (uint8_t) ((ESS_B[j+6] & 0x03) << 6) +  ESS_B[j+7];
 				j += 4;
+			}
+
+			// With no key loaded there is nothing to decrypt with, so apply a newly received
+			// encrypted AlgId immediately to silence any encrypted voice frames where the
+			// MAC_PTT ESS may have been missed
+			if (!crypt_algs.has_keys() && (next_algid != 0x80)) {
+				ess_algid = next_algid;
+				ess_keyid = next_keyid; // reported with the muted voice
 			}
 		}
 	}     

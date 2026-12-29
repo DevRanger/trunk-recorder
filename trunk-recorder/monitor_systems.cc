@@ -309,7 +309,10 @@ void print_status(std::vector<Source *> &sources, std::vector<System *> &systems
     if ((sys->get_system_type() != "conventional") && (sys->get_system_type() != "conventionalP25") && (sys->get_system_type() != "conventionalDMR") && (sys->get_system_type() != "conventionalSIGMF")) {
       BOOST_LOG_TRIVIAL(info) << "[" << sys->get_short_name() << "]\t" << format_freq(sys->get_current_control_channel()) << "\t" << sys->get_decode_rate() << " msg/sec";
       
-      if ((sys->get_source()->get_autotune_source()) && (sys->get_system_type() == "p25")) {
+      // SmartNet's offset comes from the decoded FSK levels, so only trust it
+      // while the control channel is actually decoding.
+      bool smartnet_locked = (sys->get_system_type() == "smartnet") && (sys->get_decode_rate() >= 10);
+      if ((sys->get_source()->get_autotune_source()) && ((sys->get_system_type() == "p25") || smartnet_locked)) {
         // If control channel source has autotune enabled, perform autotune adjustments and log to console
         autotune_control_channel(sys);
       }
@@ -855,7 +858,7 @@ void retune_system(System *sys, gr::top_block_sptr &tb, std::vector<Source *> &s
           // sub-blocks (prefilter, fsk2_demod, framer) are torn down deterministically
           // instead of overlapping with the replacement.
           system->smartnet_trunking.reset();
-          system->smartnet_trunking = smartnet_impl::make(control_channel_freq, source->get_center(), source->get_rate(), system->get_msg_queue(), system->get_sys_num());
+          system->smartnet_trunking = smartnet_impl::make(control_channel_freq, source->get_center(), source->get_rate(), system);
           tb->connect(source->get_src_block(), 0, system->smartnet_trunking, 0);
           tb->unlock();
         } else if (system->get_system_type() == "p25") {
@@ -866,7 +869,7 @@ void retune_system(System *sys, gr::top_block_sptr &tb, std::vector<Source *> &s
           //   approaches. See PR #1090 )
           tb->lock();
           tb->disconnect(current_source->get_src_block(), 0, system->p25_trunking, 0);
-          system->p25_trunking = make_p25_trunking(control_channel_freq, source->get_center(), source->get_rate(), system->get_msg_queue(), system->get_qpsk_mod(), system->get_sys_num());
+          system->p25_trunking = make_p25_trunking(control_channel_freq, source->get_center(), source->get_rate(), system);
           tb->connect(source->get_src_block(), 0, system->p25_trunking, 0);
           tb->unlock();
         } else if (system->get_system_type() == "dmr") {
@@ -874,7 +877,7 @@ void retune_system(System *sys, gr::top_block_sptr &tb, std::vector<Source *> &s
           tb->lock();
           tb->disconnect(current_source->get_src_block(), 0, system->dmr_trunking, 0);
           system->dmr_trunking.reset();
-          system->dmr_trunking = make_dmr_trunking(control_channel_freq, source->get_center(), source->get_rate(), system->get_msg_queue(), system->get_sys_num());
+          system->dmr_trunking = make_dmr_trunking(control_channel_freq, source->get_center(), source->get_rate(), system);
           tb->connect(source->get_src_block(), 0, system->dmr_trunking, 0);
           tb->unlock();
         } else {
@@ -889,7 +892,7 @@ void retune_system(System *sys, gr::top_block_sptr &tb, std::vector<Source *> &s
   if (!source_found) {
     BOOST_LOG_TRIVIAL(error) << "\t - Unable to retune System control channel, freq not covered by any source.";
   } else {
-    if ((system->get_source()->get_autotune_source()) && (system->get_system_type() == "p25")) {
+    if ((system->get_source()->get_autotune_source()) && ((system->get_system_type() == "p25") || (system->get_system_type() == "smartnet"))) {
       // If control channel source has autotune enabled, perform adjustments after retune completes
       // Don't store measurements since the control channel recorder just started
       autotune_control_channel(system, false);
@@ -1060,7 +1063,11 @@ int monitor_messages(Config &config, gr::top_block_sptr &tb, std::vector<Source 
             break;
           }
           ++messages_processed;
-          system->set_message_count(system->get_message_count() + 1);
+          // The SmartNet framer also queues a sync timeout every second without
+          // a valid OSW; don't let those count toward the decode rate.
+          if ((system->get_system_type() != "smartnet") || ((int16_t)(msg->type() & 0xffff) == M_SMARTNET_OSW)) {
+            system->set_message_count(system->get_message_count() + 1);
+          }
 
           if (system->get_system_type() == "smartnet") {
             trunk_messages = smartnet_parser->parse_message(msg, system);

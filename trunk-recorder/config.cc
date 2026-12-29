@@ -218,7 +218,7 @@ bool load_config(string config_file, Config &config, gr::top_block_sptr &tb, std
     BOOST_LOG_TRIVIAL(info) << "Control channel warning rate: " << config.control_message_warn_rate;
     config.control_retune_limit = data.value("controlRetuneLimit", 0);
     BOOST_LOG_TRIVIAL(info) << "Control channel retune limit: " << config.control_retune_limit;
-    config.soft_vocoder = data.value("softVocoder", false);
+    config.soft_vocoder = data.value("softVocoder", true);
     BOOST_LOG_TRIVIAL(info) << "Phase 1 Software Vocoder: " << config.soft_vocoder;
     config.enable_audio_streaming = data.value("audioStreaming", false);
     BOOST_LOG_TRIVIAL(info) << "Enable Audio Streaming: " << config.enable_audio_streaming;
@@ -439,6 +439,17 @@ bool load_config(string config_file, Config &config, gr::top_block_sptr &tb, std
         system->set_analog_levels(analog_levels);
         system->set_digital_levels(digital_levels);
         system->set_qpsk_mod(qpsk_mod);
+        double qpsk_gain_mu = element.value("qpskGainMu", 0.025);
+        double qpsk_costas_loop_bw = element.value("qpskCostasLoopBw", 0.008);
+        if (qpsk_gain_mu <= 0.0 || qpsk_gain_mu > 1.0 || qpsk_costas_loop_bw <= 0.0 || qpsk_costas_loop_bw > 1.0) {
+          BOOST_LOG_TRIVIAL(error) << "! qpskGainMu and qpskCostasLoopBw must be greater than 0 and no greater than 1";
+          return false;
+        }
+        system->set_qpsk_gain_mu(qpsk_gain_mu);
+        system->set_qpsk_costas_loop_bw(qpsk_costas_loop_bw);
+        if (qpsk_mod && (element.contains("qpskGainMu") || element.contains("qpskCostasLoopBw"))) {
+          BOOST_LOG_TRIVIAL(info) << "QPSK Loop: Gain Mu: " << qpsk_gain_mu << " Costas Loop BW: " << qpsk_costas_loop_bw;
+        }
         system->set_max_dev(max_dev);
         system->set_filter_width(filter_width);
         system->set_conversation_mode(conversation_mode);
@@ -672,6 +683,7 @@ bool load_config(string config_file, Config &config, gr::top_block_sptr &tb, std
           // Source ctor is (file, repeat, center, rate, cfg) — args were
           // mis-ordered, leaving iqfile sources with center=rate and rate=0.
           source = new Source(iq_file, repeat, center, rate, &config);
+          source->set_autotune_source(element.value("autoTune", false));
         } else {
 
           std::string device = element.value("device", "");

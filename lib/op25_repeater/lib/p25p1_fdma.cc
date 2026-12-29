@@ -195,6 +195,7 @@ namespace gr {
         void p25p1_fdma::set_debug(int debug)
         {
             d_debug = debug;
+            crypt_algs.set_debug(debug);
             framer->set_debug(debug);
         }
 
@@ -225,6 +226,7 @@ namespace gr {
             crypt_algs(logger, debug, msgq_id),
             ess_keyid(0),
             curr_src_id(-1),
+            encrypted_voice(-1),
             curr_grp_id(-1),
             cached_src_id(-1),
             cached_grp_id(-1),
@@ -279,14 +281,21 @@ namespace gr {
         void p25p1_fdma::set_blip25_enabled(bool enabled) {
             // Resuming OP25 must not revive synthesis state from before Blip25.
             if (d_blip25.enabled() && !enabled) {
-                vocoder.clear();
-                software_decoder.reset();
+                clear();
             }
             d_blip25.select(enabled);
         }
 
+		// Reports voice that was muted for lack of a key since the last call, as (algid << 16) | keyid, or -1.
+		long p25p1_fdma::get_encrypted_voice() {
+            long ess = encrypted_voice;
+            encrypted_voice = -1;
+			return ess;
+		}
 		void p25p1_fdma::clear() {
 			p1voice_decode.clear();
+			software_decoder.clear();   // was leaking ER/state across calls -> silent recordings
+			vocoder.clear();
 		}
 
         void p25p1_fdma::process_duid(uint32_t const duid, uint32_t const nac, const uint8_t* buf, const int len) {
@@ -415,6 +424,16 @@ namespace gr {
                             next_mi[0], next_mi[1], next_mi[2], next_mi[3], next_mi[4], next_mi[5], next_mi[6], next_mi[7], next_mi[8],
                             ec); 
                 }
+            }
+
+            // With no key loaded there is nothing to decrypt with, so apply a newly received
+            // encrypted AlgId before this LDU2's voice is processed. Otherwise LDU2 is decoded
+            // under the previous (cleared) crypto state and its 180 ms of vocoder output reaches
+            // the audio sink before the gate engages. When keys are loaded the original ordering
+            // is kept so that the MI and keystream sequencing used for decryption are unchanged.
+            if (!crypt_algs.has_keys() && next_ess_valid && (next_algid != 0x80)) {
+                ess_algid = next_algid;
+                ess_keyid = next_keyid; // reported with the muted voice
             }
 
             process_voice(A, FT_LDU2);
@@ -765,7 +784,7 @@ namespace gr {
                 blks = deinterleave_buf[0][6] & 0x7f;
 
                 if ((sap == 61) && ((fmt == 0x17) || (fmt == 0x15))) { // Multi Block Trunking messages
-                    if ((blks > deinterleave_buf.size()) || (deinterleave_buf.size() == 1))
+                    if ((blks == 0) || (blks >= deinterleave_buf.size()))
                         return; // insufficient blocks available
 
                     uint32_t crc1 = crc32(deinterleave_buf[1].data(), ((blks * 12) - 4) * 8);
@@ -929,7 +948,6 @@ namespace gr {
                                 // This is vocoder that is for half-rate
                                 software_decoder.decode_fullrate(snd, u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], E0, ET);
                             } else {
-
                                 // This is the older, fullrate vocoder
                                 // it was copied from p25p1_voice_decode.cc
                                 int16_t frame_vector[8];
@@ -938,7 +956,7 @@ namespace gr {
                                     frame_vector[i] = u[i] & 0xFFFF;
                                 }
                                 frame_vector[7] >>= 1;
-                                vocoder.imbe_decode(frame_vector, snd);
+                                vocoder.imbe_decode_checked(frame_vector, E0, ET, snd);
                             }
 
                             if (op25audio.enabled()) {      // decoded audio goes out via UDP (normal code path)
@@ -956,6 +974,7 @@ namespace gr {
                                     output_queue.push_back(0);  // Silent frame
                                 }
                             }
+                            encrypted_voice = ((long)ess_algid << 16) | ess_keyid;
                             std::string encr = "{\"encrypted\": " + std::to_string(1) + ", \"algid\": " + std::to_string(ess_algid) + ", \"keyid\": " + std::to_string(ess_keyid) + "}";
                             send_msg(encr, M_P25_JSON_DATA);
                         }

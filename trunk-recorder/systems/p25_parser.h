@@ -31,6 +31,14 @@ class P25Parser : public TrunkParser {
   bool custom_freq_table_loaded = false;
   bool metadata_enabled = true;
 
+  static bool is_standard_mfid(unsigned long mfid);
+  TrunkMessage new_message(unsigned long opcode, unsigned long nac, int sys_num);
+  void set_channel(TrunkMessage &message, unsigned long ch, int sys_num);
+  void set_service_options(TrunkMessage &message, unsigned long opts);
+  void decode_grant_update_pairs(boost::dynamic_bitset<> &tsbk, const std::string &label, TrunkMessage &message, std::vector<TrunkMessage> &messages, int sys_num);
+  bool decode_tsbk_motorola(boost::dynamic_bitset<> &tsbk, unsigned long opcode, TrunkMessage &message, std::vector<TrunkMessage> &messages, int sys_num);
+  bool decode_tsbk_harris(boost::dynamic_bitset<> &tsbk, unsigned long opcode, TrunkMessage &message, int sys_num);
+
 public:
   P25Parser();
   void set_metadata_enabled(bool enabled);

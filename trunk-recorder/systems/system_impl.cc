@@ -219,6 +219,8 @@ System_impl::System_impl(int sys_num) {
   d_fsync_enabled = false;
   d_star_enabled = false;
   d_tps_enabled = false;
+  qpsk_gain_mu = 0.025;
+  qpsk_costas_loop_bw = 0.008;
   retune_attempts = 0;
   message_count = 0;
   decode_rate = 0;
@@ -385,6 +387,22 @@ void System_impl::set_qpsk_mod(bool m) {
 
 bool System_impl::get_qpsk_mod() {
   return qpsk_mod;
+}
+
+void System_impl::set_qpsk_gain_mu(double g) {
+  qpsk_gain_mu = g;
+}
+
+double System_impl::get_qpsk_gain_mu() {
+  return qpsk_gain_mu;
+}
+
+void System_impl::set_qpsk_costas_loop_bw(double bw) {
+  qpsk_costas_loop_bw = bw;
+}
+
+double System_impl::get_qpsk_costas_loop_bw() {
+  return qpsk_costas_loop_bw;
 }
 
 void System_impl::set_mdc_enabled(bool b) { d_mdc_enabled = b; };
@@ -732,7 +750,7 @@ int System_impl::get_freq_error() {
   if (p25_trunking) {
     return p25_trunking->get_freq_error();
   } else if (smartnet_trunking) {
-    // return smartnet_trunking->get_freq_error();
+    return smartnet_trunking->get_freq_error();
   }
   return 0;
 }
@@ -741,7 +759,7 @@ void System_impl::finetune_control_freq(double f) {
   if (p25_trunking) {
     p25_trunking->finetune_control_freq(f);
   } else if (smartnet_trunking) {
-    // smartnet_trunking->finetune_control_freq(f);
+    smartnet_trunking->finetune_control_freq(f);
   }
 }
 
@@ -749,7 +767,7 @@ int System_impl::get_autotune_offset() {
   if (p25_trunking) {
     return p25_trunking->autotune_offset;
   } else if (smartnet_trunking) {
-    // return smartnet_trunking->autotune_offset;
+    return smartnet_trunking->autotune_offset;
   }
   return 0;
 }
@@ -758,7 +776,7 @@ void System_impl::set_autotune_offset(int offset) {
   if (p25_trunking) {
     p25_trunking->autotune_offset = offset;
   } else if (smartnet_trunking) {
-    // smartnet_trunking->autotune_offset = offset;
+    smartnet_trunking->autotune_offset = offset;
   }
 }
 
@@ -798,52 +816,38 @@ std::vector<unsigned long> System_impl::get_talkgroup_patch(unsigned long talkgr
 
 void System_impl::update_active_talkgroup_patches(PatchData patch_data) {
   std::time_t update_time = std::time(nullptr);
-  bool new_flag = true;
 
-  BOOST_FOREACH (auto &patch, talkgroup_patches) {
-    if (patch.first == patch_data.sg) {
-      new_flag = false;
-      if (0 != patch_data.sg) {
-        patch.second[patch_data.sg] = update_time;
-      }
-      if (0 != patch_data.ga1) {
-        patch.second[patch_data.ga1] = update_time;
-      }
-      if (0 != patch_data.ga2) {
-        patch.second[patch_data.ga2] = update_time;
-      }
-      if (0 != patch_data.ga3) {
-        patch.second[patch_data.ga3] = update_time;
-      }
-    }
-  }
-  if (new_flag == true) {
-    // TGIDs from the Message were not found in an existing patch, so add them to a new one
+  if (talkgroup_patches.find(patch_data.sg) == talkgroup_patches.end()) {
     BOOST_LOG_TRIVIAL(debug) << "tsbk00\tNew Motorola patch fround, \tsg: " << patch_data.sg << "\tga1: " << patch_data.ga1 << "\tga2: " << patch_data.ga2 << "\tga3: " << patch_data.ga3;
-    std::map<unsigned long, std::time_t> new_patch;
-    if (0 != patch_data.sg) {
-      new_patch[patch_data.sg] = update_time;
+  }
+
+  // The patch is keyed by its supergroup, and holds the supergroup and every talkgroup patched into it
+  std::map<unsigned long, std::time_t> &patch = talkgroup_patches[patch_data.sg];
+  for (unsigned long tgid : {patch_data.sg, patch_data.ga1, patch_data.ga2, patch_data.ga3}) {
+    if (tgid != 0) {
+      patch[tgid] = update_time;
     }
-    if (0 != patch_data.ga1) {
-      new_patch[patch_data.ga1] = update_time;
-    }
-    if (0 != patch_data.ga2) {
-      new_patch[patch_data.ga2] = update_time;
-    }
-    if (0 != patch_data.ga3) {
-      new_patch[patch_data.ga3] = update_time;
-    }
-    talkgroup_patches[patch_data.sg] = new_patch;
   }
 }
 
 void System_impl::delete_talkgroup_patch(PatchData patch_data) {
-  BOOST_FOREACH (auto &patch, talkgroup_patches) {
-    if (patch.first == patch_data.sg) {
-      patch.second.erase(patch_data.ga1);
-      patch.second.erase(patch_data.ga2);
-      patch.second.erase(patch_data.ga3);
+  auto patch = talkgroup_patches.find(patch_data.sg);
+
+  if (patch == talkgroup_patches.end()) {
+    return;
+  }
+
+  // The supergroup's own entry stays, even when the message repeats the supergroup in an unused slot
+  for (unsigned long tgid : {patch_data.ga1, patch_data.ga2, patch_data.ga3}) {
+    if (tgid != patch_data.sg) {
+      patch->second.erase(tgid);
     }
+  }
+
+  // Nothing is patched into the supergroup any more, so the patch is over
+  if ((patch->second.size() == 0) || ((patch->second.size() == 1) && (patch->second.count(patch_data.sg) == 1))) {
+    BOOST_LOG_TRIVIAL(debug) << "Removing patch with sg id " << patch_data.sg << ", its last talkgroup was deleted";
+    talkgroup_patches.erase(patch);
   }
 }
 
