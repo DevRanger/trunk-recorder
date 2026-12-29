@@ -10,7 +10,7 @@ crate-type = ["staticlib"]
 path = "@CMAKE_CURRENT_SOURCE_DIR@/src/lib.rs"
 
 [dependencies]
-blip25-vocoder = { path = "@BLIP25_SOURCE_DIR@", version = "=1.0.0", default-features = false, features = ["decode"] }
+blip25-vocoder = { path = "@BLIP25_SOURCE_DIR@", version = "=1.3.0", default-features = false, features = ["decode"] }
 
 [profile.release]
 lto = "thin"

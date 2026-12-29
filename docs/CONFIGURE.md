@@ -299,12 +299,12 @@ recordings and PCM plugins require no changes. `softVocoder` does not affect
 Blip25. Blip25 state belongs to each recorder and is reset on a new call
 assignment. Raw voice callbacks are retained with either backend.
 
-Blip25 is an optional build dependency. Configure with `-DENABLE_BLIP25=ON`
-and `-DBLIP25_SOURCE_DIR=/path/to/blip25-vocoder`; Rust/Cargo 1.85 or newer must
-be available on the build machine. The local Blip25 1.0.0 checkout must include
-the `Vocoder::decode_info_into` reusable-buffer API used by this adapter. An
-unmodified 1.0.0 release does not yet have that API. The adapter is linked into
-the OP25 library; Rust is not needed on the machine running the binaries.
+To enable Blip25, check out [Blip25 v1.3.0](https://github.com/OpenBLIP25/blip25-vocoder/tree/v1.3.0)
+and configure CMake with `-DENABLE_BLIP25=ON` and
+`-DBLIP25_SOURCE_DIR=/path/to/blip25-vocoder`. The build requires Rust and
+Cargo 1.85 or newer. The adapter links into the OP25 library, so the machine
+running Trunk Recorder does not need Rust.
+
 The default build (`ENABLE_BLIP25=OFF`) needs no Rust toolchain. Selecting
 `blip25` in that build is a configuration error, rather than a silent fallback.
 
